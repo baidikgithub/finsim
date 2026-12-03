@@ -14,6 +14,7 @@ import java.util.TreeMap;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
@@ -105,12 +106,20 @@ public final class ScenarioHttpAdapter extends BaseScenarioExecutor {
     } catch (RestClientResponseException ex) {
       int code = ex.getStatusCode().value();
       if (code == 422 || code == 400 || code == 409) {
-        ErrorPayload err = ex.getResponseBodyAs(ErrorPayload.class);
-        return LegDispatchResult.rejected(
-            err != null && err.code() != null ? err.code() : "REJECTED",
-            err != null ? err.message() : ex.getMessage());
+        try {
+          ErrorPayload err = ex.getResponseBodyAs(ErrorPayload.class);
+          return LegDispatchResult.rejected(
+              err != null && err.code() != null ? err.code() : "REJECTED",
+              err != null ? err.message() : ex.getMessage());
+        } catch (RestClientException ignored) {
+          String rawBody = ex.getResponseBodyAsString();
+          return LegDispatchResult.rejected(
+              "REJECTED", rawBody.isBlank() ? ex.getMessage() : rawBody);
+        }
       }
       return LegDispatchResult.timedOut("HTTP " + code + ": " + ex.getMessage());
+    } catch (RestClientException ex) {
+      return LegDispatchResult.timedOut(ex.getMessage());
     }
   }
 
@@ -145,7 +154,10 @@ public final class ScenarioHttpAdapter extends BaseScenarioExecutor {
       if (ex.getStatusCode().value() == 404) {
         return Optional.empty();
       }
-      throw ex;
+      throw new LegQueryFailedException(
+          "HTTP " + ex.getStatusCode().value() + ": " + ex.getMessage(), ex);
+    } catch (RestClientException ex) {
+      throw new LegQueryFailedException(ex.getMessage(), ex);
     }
   }
 
@@ -162,20 +174,25 @@ public final class ScenarioHttpAdapter extends BaseScenarioExecutor {
   @Override
   protected void onDebitConfirmed(
       String institutionId, String accountReference, BigDecimal amount) {
-    balances.computeIfPresent(
-        institutionId + ":" + accountReference, (k, bal) -> bal.subtract(amount));
+    balances.compute(
+        institutionId + ":" + accountReference,
+        (k, bal) -> (bal == null ? BigDecimal.ZERO : bal).subtract(amount));
   }
 
   @Override
   protected void onCreditConfirmed(
       String institutionId, String accountReference, BigDecimal amount) {
-    balances.computeIfPresent(institutionId + ":" + accountReference, (k, bal) -> bal.add(amount));
+    balances.compute(
+        institutionId + ":" + accountReference,
+        (k, bal) -> (bal == null ? BigDecimal.ZERO : bal).add(amount));
   }
 
   @Override
   protected void onReversalConfirmed(
       String institutionId, String accountReference, BigDecimal amount) {
-    balances.computeIfPresent(institutionId + ":" + accountReference, (k, bal) -> bal.add(amount));
+    balances.compute(
+        institutionId + ":" + accountReference,
+        (k, bal) -> (bal == null ? BigDecimal.ZERO : bal).add(amount));
   }
 
   @Override
